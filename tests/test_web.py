@@ -905,3 +905,160 @@ def test_webrouter_extract_not_installed(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "web_router", None)
     assert extract_webrouter("https://www.python.org/") == []
+
+
+def test_tinyfish_search(monkeypatch):
+    """Test TinyFish search request and result mapping (mocked)"""
+    from unittest.mock import MagicMock, patch
+    from npcpy.data.web import search_tinyfish
+
+    monkeypatch.setenv("TINYFISH_API_KEY", "test-key")
+    response = MagicMock(status_code=200)
+    response.json.return_value = {
+        "query": "python",
+        "results": [
+            {"position": 1, "site_name": "python.org", "title": "Python", "snippet": "The official home of Python.", "url": "https://www.python.org/"},
+            {"position": 2, "site_name": "example.com", "title": "No URL", "snippet": "Dropped."},
+            {"position": 3, "site_name": "docs.python.org", "title": "Docs", "snippet": None, "url": "https://docs.python.org/3/"},
+            {"position": 4, "site_name": "wikipedia.org", "title": "Wiki", "snippet": "Python on Wikipedia.", "url": "https://en.wikipedia.org/wiki/Python"},
+            {"position": 5, "site_name": "pypi.org", "title": "PyPI", "snippet": "Packages.", "url": "https://pypi.org/"},
+        ],
+        "total_results": 5,
+        "page": 0,
+    }
+    with patch("npcpy.data.web.requests.get", return_value=response) as get:
+        results = search_tinyfish("python", num_results=3)
+
+    assert results == [
+        {"title": "Python", "link": "https://www.python.org/", "content": "The official home of Python."},
+        {"title": "Docs", "link": "https://docs.python.org/3/", "content": ""},
+        {"title": "Wiki", "link": "https://en.wikipedia.org/wiki/Python", "content": "Python on Wikipedia."},
+    ]
+    args, kwargs = get.call_args
+    assert args[0] == "https://api.search.tinyfish.ai"
+    assert kwargs["params"] == {"query": "python"}
+    assert kwargs["headers"]["X-API-Key"] == "test-key"
+    assert "Authorization" not in kwargs["headers"]
+
+
+def test_tinyfish_search_explicit_key(monkeypatch):
+    """An explicit api_key is used instead of the environment"""
+    from unittest.mock import MagicMock, patch
+    from npcpy.data.web import search_tinyfish
+
+    monkeypatch.setenv("TINYFISH_API_KEY", "env-key")
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"results": []}
+    with patch("npcpy.data.web.requests.get", return_value=response) as get:
+        assert search_tinyfish("python", api_key="explicit-key") == []
+    assert get.call_args.kwargs["headers"]["X-API-Key"] == "explicit-key"
+
+
+def test_tinyfish_search_without_key(monkeypatch):
+    """TinyFish returns no results and makes no request without a key"""
+    from unittest.mock import patch
+    from npcpy.data.web import search_tinyfish
+
+    monkeypatch.delenv("TINYFISH_API_KEY", raising=False)
+    with patch("npcpy.data.web.requests.get") as get:
+        assert search_tinyfish("python") == []
+    get.assert_not_called()
+
+
+def test_tinyfish_search_error_status(monkeypatch, capsys):
+    """A non-200 answer (for example 401 for a bad key) returns no results"""
+    from unittest.mock import MagicMock, patch
+    from npcpy.data.web import search_tinyfish
+
+    monkeypatch.setenv("TINYFISH_API_KEY", "test-key")
+    response = MagicMock(status_code=401, text='{"error":{"code":"INVALID_API_KEY"}}')
+    with patch("npcpy.data.web.requests.get", return_value=response):
+        assert search_tinyfish("python") == []
+    assert "TinyFish search failed (401)" in capsys.readouterr().out
+
+
+def test_search_web_tinyfish_provider():
+    """search_web routes provider='tinyfish' and formats citations (mocked)"""
+    from unittest.mock import patch
+
+    hits = [{"title": "Python", "link": "https://www.python.org/", "content": "The official home of Python."}]
+    with patch("npcpy.data.web.search_tinyfish", return_value=hits) as tinyfish:
+        content_str, link_str = search_web("python", num_results=3, provider="tinyfish", api_key="k")
+
+    tinyfish.assert_called_once_with("python", num_results=3, api_key="k")
+    assert "Citation: https://www.python.org/" in content_str
+    assert link_str.strip() == "https://www.python.org/"
+
+
+def test_tinyfish_extract(monkeypatch, capsys):
+    """extract_tinyfish posts the URLs, maps pages and reports per-URL errors (mocked)"""
+    from unittest.mock import MagicMock, patch
+    from npcpy.data.web import extract_tinyfish
+
+    monkeypatch.setenv("TINYFISH_API_KEY", "test-key")
+    response = MagicMock(status_code=200)
+    response.json.return_value = {
+        "results": [{"url": "https://www.python.org/", "final_url": "https://www.python.org/", "title": "Python", "text": "# Python\n\nWelcome", "format": "markdown"}],
+        "errors": [{"url": "https://blocked.example/", "error": "bot_blocked"}],
+        "request_id": "r1",
+    }
+    with patch("npcpy.data.web.requests.post", return_value=response) as post:
+        results = extract_tinyfish(["https://www.python.org/", "", "https://blocked.example/"], max_chars=8)
+
+    assert results == [{"title": "Python", "link": "https://www.python.org/", "content": "# Python"}]
+    args, kwargs = post.call_args
+    assert args[0] == "https://api.fetch.tinyfish.ai"
+    assert kwargs["json"] == {"urls": ["https://www.python.org/", "https://blocked.example/"], "format": "markdown"}
+    assert kwargs["headers"]["X-API-Key"] == "test-key"
+    out = capsys.readouterr().out
+    assert "could not read https://blocked.example/: bot_blocked" in out
+    assert "test-key" not in out
+
+
+def test_tinyfish_extract_batches_of_ten(monkeypatch):
+    """More than 10 URLs go out in requests of at most 10"""
+    from unittest.mock import MagicMock, patch
+    from npcpy.data.web import extract_tinyfish
+
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"results": [], "errors": []}
+    urls = [f"https://example.com/{i}" for i in range(23)]
+    with patch("npcpy.data.web.requests.post", return_value=response) as post:
+        assert extract_tinyfish(urls, api_key="k") == []
+    assert [len(c.kwargs["json"]["urls"]) for c in post.call_args_list] == [10, 10, 3]
+
+
+def test_tinyfish_extract_single_url_string(monkeypatch):
+    """A single URL string is accepted"""
+    from unittest.mock import MagicMock, patch
+    from npcpy.data.web import extract_tinyfish
+
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"results": [{"url": "https://www.python.org/", "title": None, "text": "x"}], "errors": []}
+    with patch("npcpy.data.web.requests.post", return_value=response) as post:
+        assert extract_tinyfish("https://www.python.org/", api_key="k") == [{"title": "", "link": "https://www.python.org/", "content": "x"}]
+    assert post.call_args.kwargs["json"]["urls"] == ["https://www.python.org/"]
+
+
+def test_tinyfish_extract_without_key_or_urls(monkeypatch):
+    """No key or no URLs returns nothing and makes no request"""
+    from unittest.mock import patch
+    from npcpy.data.web import extract_tinyfish
+
+    monkeypatch.delenv("TINYFISH_API_KEY", raising=False)
+    with patch("npcpy.data.web.requests.post") as post:
+        assert extract_tinyfish("https://www.python.org/") == []
+        assert extract_tinyfish([], api_key="k") == []
+        assert extract_tinyfish("", api_key="k") == []
+    post.assert_not_called()
+
+
+def test_tinyfish_extract_error_status(monkeypatch, capsys):
+    """A non-200 answer (for example 429) returns nothing"""
+    from unittest.mock import MagicMock, patch
+    from npcpy.data.web import extract_tinyfish
+
+    response = MagicMock(status_code=429, text="rate limited")
+    with patch("npcpy.data.web.requests.post", return_value=response):
+        assert extract_tinyfish("https://www.python.org/", api_key="k") == []
+    assert "TinyFish fetch failed (429)" in capsys.readouterr().out

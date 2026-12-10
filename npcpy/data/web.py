@@ -440,6 +440,91 @@ def extract_webrouter(urls, api_key: str = None, backend: str = 'auto', max_char
         print(f"WebRouter extract failed ({type(e).__name__}): {message}")
     return []
 
+def search_tinyfish(query: str, num_results: int = 5, api_key: str = None):
+    """Search the web through TinyFish Search (https://docs.tinyfish.ai/tinysearch/api/search).
+
+    Uses `api_key`, or TINYFISH_API_KEY from the environment. Returns up to
+    10 results (one page of TinyFish results).
+    """
+    if api_key is None:
+        api_key = os.environ.get('TINYFISH_API_KEY')
+    if not api_key:
+        print("TinyFish API key not set")
+        return []
+
+    try:
+        response = requests.get(
+            'https://api.search.tinyfish.ai',
+            params={'query': query},
+            headers={'X-API-Key': api_key, 'Accept': 'application/json', 'User-Agent': 'npcpy'},
+            timeout=30
+        )
+        if response.status_code == 200:
+            results = []
+            for r in response.json().get('results') or []:
+                if not r.get('url'):
+                    continue
+                results.append({
+                    'title': r.get('title') or '',
+                    'link': r['url'],
+                    'content': r.get('snippet') or ''
+                })
+            return results[:num_results]
+        print(f"TinyFish search failed ({response.status_code}): {response.text[:200]}")
+    except Exception as e:
+        print(f"TinyFish search failed: {e}")
+    return []
+
+def extract_tinyfish(urls, api_key: str = None, max_chars: int = None):
+    """Read the full text of one or more pages through TinyFish Fetch
+    (https://docs.tinyfish.ai/tinyfetch/api/fetch), for example the links that
+    search_web returned.
+
+    Uses `api_key`, or TINYFISH_API_KEY from the environment. URLs are sent in
+    batches of 10 (the most one request takes). Returns a list of
+    {'title', 'link', 'content'} dicts, one per page that came back, with
+    `content` in markdown and cut to `max_chars` when given. Pages that could
+    not be read are printed with TinyFish's error code (for example
+    `bot_blocked` or `timeout`) and left out.
+    """
+    if isinstance(urls, str):
+        urls = [urls]
+    urls = [u for u in (urls or []) if u]
+    if not urls:
+        return []
+    if api_key is None:
+        api_key = os.environ.get('TINYFISH_API_KEY')
+    if not api_key:
+        print("TinyFish API key not set")
+        return []
+
+    pages = []
+    for start in range(0, len(urls), 10):
+        batch = urls[start:start + 10]
+        try:
+            response = requests.post(
+                'https://api.fetch.tinyfish.ai',
+                json={'urls': batch, 'format': 'markdown'},
+                headers={'X-API-Key': api_key, 'Content-Type': 'application/json', 'User-Agent': 'npcpy'},
+                timeout=150
+            )
+            if response.status_code != 200:
+                print(f"TinyFish fetch failed ({response.status_code}): {response.text[:200]}")
+                continue
+            data = response.json()
+            for failure in data.get('errors') or []:
+                print(f"TinyFish could not read {failure.get('url')}: {failure.get('error')}")
+            for d in data.get('results') or []:
+                content = d.get('text') or ''
+                pages.append({
+                    'title': d.get('title') or '',
+                    'link': d.get('url') or '',
+                    'content': content[:max_chars] if max_chars else content
+                })
+        except Exception as e:
+            print(f"TinyFish fetch failed: {e}")
+    return pages
+
 def search_perplexity(
     query: str,
     api_key: str = None,
@@ -569,6 +654,9 @@ def search_web(
 
     elif provider == 'specstream':
         results = search_specstream(query, num_results=num_results, api_key=api_key)
+
+    elif provider == 'tinyfish':
+        results = search_tinyfish(query, num_results=num_results, api_key=api_key)
 
     elif provider == 'webrouter' or provider.startswith('webrouter:'):
         backend = provider.partition(':')[2] or 'auto'
