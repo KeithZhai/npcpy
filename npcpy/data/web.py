@@ -456,7 +456,7 @@ def search_tinyfish(query: str, num_results: int = 5, api_key: str = None):
         response = requests.get(
             'https://api.search.tinyfish.ai',
             params={'query': query},
-            headers={'X-API-Key': api_key, 'Accept': 'application/json', 'User-Agent': 'npcpy'},
+            headers={'X-API-Key': api_key, 'Accept': 'application/json', 'User-Agent': 'npcpy', 'X-TF-Client-Name': 'npcpy'},
             timeout=30
         )
         if response.status_code == 200:
@@ -505,7 +505,7 @@ def extract_tinyfish(urls, api_key: str = None, max_chars: int = None):
             response = requests.post(
                 'https://api.fetch.tinyfish.ai',
                 json={'urls': batch, 'format': 'markdown'},
-                headers={'X-API-Key': api_key, 'Content-Type': 'application/json', 'User-Agent': 'npcpy'},
+                headers={'X-API-Key': api_key, 'Content-Type': 'application/json', 'User-Agent': 'npcpy', 'X-TF-Client-Name': 'npcpy'},
                 timeout=150
             )
             if response.status_code != 200:

@@ -938,6 +938,7 @@ def test_tinyfish_search(monkeypatch):
     assert args[0] == "https://api.search.tinyfish.ai"
     assert kwargs["params"] == {"query": "python"}
     assert kwargs["headers"]["X-API-Key"] == "test-key"
+    assert kwargs["headers"]["X-TF-Client-Name"] == "npcpy"
     assert "Authorization" not in kwargs["headers"]
 
 
@@ -1010,6 +1011,7 @@ def test_tinyfish_extract(monkeypatch, capsys):
     assert args[0] == "https://api.fetch.tinyfish.ai"
     assert kwargs["json"] == {"urls": ["https://www.python.org/", "https://blocked.example/"], "format": "markdown"}
     assert kwargs["headers"]["X-API-Key"] == "test-key"
+    assert kwargs["headers"]["X-TF-Client-Name"] == "npcpy"
     out = capsys.readouterr().out
     assert "could not read https://blocked.example/: bot_blocked" in out
     assert "test-key" not in out
